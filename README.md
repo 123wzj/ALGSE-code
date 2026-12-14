@@ -2,12 +2,12 @@
 
 Code for *ALGSE: An Efficient Provenance Graph Storage System for Attack-Oriented Investigation*.
 
-ALGSE stores a provenance graph as communities. Audit events are parsed into a graph, the graph is cut into 5,000-node snapshots, each snapshot is partitioned with Louvain (weighted by event multiplicity), each community's binary adjacency matrix is reordered with SlashBurn and written as 4x4 blocks, and node attributes are stored with prefix and delta redundancy reduction. An investigation starting from a point of interest fetches the communities that hold it and moves to neighbouring communities through the nodes that recur across snapshots.
+ALGSE stores a provenance graph as communities. Audit events are parsed into a graph, the graph is cut into 5,000-node snapshots, each snapshot is partitioned with Louvain (weighted by event multiplicity), each community's binary adjacency matrix is reordered with SlashBurn and written as 4x4 blocks, and node attributes are stored with the prefix substitution in `ALGSE/map.txt`. An investigation starting from a point of interest fetches the communities that hold it and moves to neighbouring communities through the nodes that recur across snapshots.
 
 This repository has two parts:
 
 - `ALGSE/` is the system implementation: the DARPA TC parsers, graph construction, the Louvain and SlashBurn implementations, block generation, and graph recovery. `ALGSE/main.py` runs the full pipeline on one dataset.
-- `scripts/` are the measurement scripts that produce every table in the paper's evaluation. They carry their own single-pass CDM18 parsers (`parse_fast.py`, `parse_fast_theia.py`), reuse the snapshot builder `graphBuild` and the loader `load_graph` from `ALGSE/`, and for community detection call the NetworkX implementation of Louvain (`networkx.algorithms.community.louvain_communities`, NetworkX 3.2.1) with the seed fixed at 42, so that every reported partition can be regenerated exactly.
+- `scripts/` are the measurement scripts that produce every table in the paper's evaluation. They carry their own single-pass CDM18 parsers (`parse_fast.py`, `parse_fast_theia.py`), reuse the snapshot builder `graphBuild` and the loader `load_graph` from `ALGSE/`, and for community detection call the NetworkX implementation of Louvain (`networkx.algorithms.community.louvain_communities`, NetworkX 3.2.1) with its random number generator initialized to 42 (`seed=42`), so that every reported partition can be regenerated exactly.
 
 ## Environment
 
@@ -46,7 +46,7 @@ Run the scripts in this order for each scenario. Each step reads the outputs of 
 | 2 | `membership_only.py` | snapshot graphs `medium/graph2.pkl`, `node_community.json`, `community_sizes.json` | the partition; single membership per node |
 | 3 | `analyze_e1.py` | `e1_result.json` | candidate-set reduction, precision, attack density, resolution-limit check |
 | 4 | `storage_fast2.py` | `T_CG.txt`, `T_c.txt`, `Tn/`, `storage_result.json` | footprint decomposition and the reordering ablation |
-| 5 | `ablation_weight.py` | `ablation_weight.json` | weighted against unweighted Louvain |
+| 5 | `ablation_weight.py` | `ablation_weight.json` | weighted against unweighted Louvain in a single run (step 16 repeats it over five runs) |
 | 6 | `decode_bench.py` | `decode_bench.json` | reconstruction and read-path cost (five repeats) |
 | 7 | `en_louvain_full.py` | `multi_membership.json`, `edges_intra_lastwins.txt`, `louvain_full_summary.json` | full per-snapshot membership; input to steps 9 to 12 |
 | 8 | `en_tc_delta.py` | printed | cost of recording the full membership |
@@ -54,8 +54,10 @@ Run the scripts in this order for each scenario. Each step reads the outputs of 
 | 10 | `en_poi_traversal.py` | `poi_traversal.json` | investigations driven from single POIs |
 | 11 | `en_bfs_baseline.py` | `bfs_baseline.json` | breadth-first search from the same POIs, on the same recall-versus-share axis |
 | 12 | `en_chunk_baseline.py` (chunk size via `S`, default the mean Louvain community size) | `chunk_baseline.json` | fixed-size chunking without Louvain |
-| 13 | `en_seed_sweep.py` (`SEEDS`, default `42,1,2,3,4`) | `seed_sweep.json` | the partition under five seeds |
+| 13 | `en_seed_sweep.py` (`SEEDS`, default `42,1,2,3,4`) | `seed_sweep.json` | the partition over five independent runs |
 | 14 | `en_theia_missed.py` | printed | the one THEIA entity no boundary traversal reaches |
+| 15 | `en_reorder_full.py` | `reorder_full.json` | block volume under Algorithm 1 of the paper and under `slashburn` in `ALGSE/utils.py`, next to the degree ordering and the original order |
+| 16 | `en_weight_runs.py` (`RUNS`, default `42,1,2,3,4`) | `weight_runs.json` | weighted against unweighted Louvain over five independent runs (Table 9) |
 
 For example, for CADETS:
 
@@ -73,8 +75,9 @@ python scripts/en_bfs_baseline.py
 ### Parameters
 
 - Snapshot size: 5,000 nodes, closed in log order (`membership_only.py`).
-- Community detection: NetworkX 3.2.1 `louvain_communities`, `weight='weight'` (event multiplicity), `seed=42`. The implementation shuffles the node visit order, so a partition is reproducible for a fixed seed and input; `en_seed_sweep.py` reports the variation across seeds.
-- Node reordering: `storage_fast2.py`, `decode_bench.py`, and `en_chunk_baseline.py` order the nodes of every community by descending degree, the hub ranking that SlashBurn applies, and report the block volume with and without that ordering. The full SlashBurn permutation (hubs removed in rounds of `k = max(1, int(0.001 * n))`, spokes ordered by component size) is `slashburn` in `ALGSE/utils.py` and is what `ALGSE/generator_block.py` uses.
+- Community detection: NetworkX 3.2.1 `louvain_communities`, `weight='weight'` (event multiplicity), `seed=42`. The implementation shuffles the node visit order, so a partition is reproducible for a fixed initialization and input; `en_seed_sweep.py` reports the variation over five independent runs.
+- Node reordering: `storage_fast2.py`, `decode_bench.py`, and `en_chunk_baseline.py` order the nodes of every community by descending degree, the hub ranking that SlashBurn applies, and report the block volume with and without that ordering; this is the configuration behind the reported footprints. `en_reorder_full.py` measures the full recursion on the same communities in two forms: `algorithm1_perm`, which follows Algorithm 1 of the paper line by line (hubs of each round first, the other components in decreasing order of size, recursion on the largest component, ties by node index), and `slashburn` in `ALGSE/utils.py`, the routine `ALGSE/generator_block.py` uses. That routine, adapted from bear, keeps splitting every remaining component of at least `k` nodes and writes the spokes before the hubs, so its block counts differ slightly from those of Algorithm 1. Both use `k = max(1, int(0.001 * n))`.
+- Prefix dictionary: `ALGSE/map.txt` is one fixed dictionary (695 bytes) used for all datasets; `storage_fast2.py` applies it to the node tables.
 - Block size: 4.
 - POI set for the driven investigations: every in-scope ground-truth process entity, with an evenly spaced sample of 20 when there are more (`MAXPOI`), and an expansion limit of 12 hops (`MAXHOP`).
 
